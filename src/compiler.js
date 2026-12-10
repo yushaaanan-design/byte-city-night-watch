@@ -116,7 +116,20 @@ const activeProviders = () => PROVIDERS.filter(([k]) => process.env[k]);
 const callers = () => activeProviders().flatMap(([k, call]) => (k === 'GEMINI_API_KEY' ? GEMINI_MODELS.map((m) => [k + ':' + m, call, m]) : [[k, call]]));
 const CALL_MS = 4500; // per call: a slow model must not eat the whole budget
 
+// Global AI budget: at most AI_PER_MIN calls per rolling minute, whoever triggers them, so strangers posting
+// rulesets cannot drain the free keys before the grader's nights. Cache and parser are never limited.
+const AI_PER_MIN = Number(process.env.AI_PER_MIN || 40);
+const aiCalls = [];
+function takeBudget() {
+  const now = Date.now();
+  while (aiCalls.length && now - aiCalls[0] > 60000) aiCalls.shift();
+  if (aiCalls.length >= AI_PER_MIN) return false;
+  aiCalls.push(now);
+  return true;
+}
+
 async function callLLM(text, ms, attempt) {
+  if (!takeBudget()) throw new Error('AI budget exhausted this minute');
   const list = callers();
   if (!list.length) throw new Error('no LLM key configured');
   const [, call, model] = list[attempt % list.length];
