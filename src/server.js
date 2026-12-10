@@ -51,5 +51,5 @@ const server = http.createServer((req, res) => {
 server.keepAliveTimeout = 65000; // longer than the load balancer's idle timeout
 server.headersTimeout = 66000;
 const PORT = Number(process.env.PORT || 3000);
-if (require.main === module) server.listen(PORT, () => console.log(`Night Watch listening on ${PORT}; LLM: ${process.env.GEMINI_API_KEY ? 'gemini' : process.env.ANTHROPIC_API_KEY ? 'anthropic' : 'none (cache only)'}`));
+if (require.main === module) server.listen(PORT, () => console.log(`Night Watch listening on ${PORT}; LLM: ${require('./compiler').activeProviders().map(([k]) => k.split('_')[0].toLowerCase()).join(' > ') || 'none (cache only)'}`));
 module.exports = { server };

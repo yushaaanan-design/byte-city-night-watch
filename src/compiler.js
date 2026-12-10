@@ -82,10 +82,10 @@ function normalise(raw, text) {
   return { when, decision, reason, freeze: decision === 'DECLINE' && (o.freeze || then.freeze === true), stop, literalsOk: literalsOk(text, when) };
 }
 
-async function callLLM(text, ms) {
-  const signal = AbortSignal.timeout(Math.max(500, ms));
-  if (process.env.GEMINI_API_KEY) {
-    const model = process.env.LLM_MODEL || 'gemini-2.5-flash';
+// Providers tried in order; any configured one can answer. Keys come only from the environment.
+const PROVIDERS = [
+  ['GEMINI_API_KEY', async (text, signal) => {
+    const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST', signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
@@ -97,24 +97,42 @@ async function callLLM(text, ms) {
     });
     if (!r.ok) throw new Error('gemini ' + r.status);
     return (await r.json()).candidates?.[0]?.content?.parts?.map((p) => p.text).join('') ?? '';
-  }
-  if (process.env.ANTHROPIC_API_KEY) {
+  }],
+  ['OPENROUTER_API_KEY', async (text, signal) => {
+    const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST', signal,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}` },
+      body: JSON.stringify({ model: process.env.OPENROUTER_MODEL || 'moonshotai/kimi-k2:free', temperature: 0, max_tokens: 2000,
+        messages: [{ role: 'system', content: PROMPT }, { role: 'user', content: text }] }),
+    });
+    if (!r.ok) throw new Error('openrouter ' + r.status);
+    return (await r.json()).choices?.[0]?.message?.content ?? '';
+  }],
+  ['ANTHROPIC_API_KEY', async (text, signal) => {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST', signal,
       headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: process.env.LLM_MODEL || 'claude-haiku-4-5', max_tokens: 2000, temperature: 0, system: PROMPT, messages: [{ role: 'user', content: text }] }),
+      body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || 'claude-haiku-4-5', max_tokens: 2000, temperature: 0, system: PROMPT, messages: [{ role: 'user', content: text }] }),
     });
     if (!r.ok) throw new Error('anthropic ' + r.status);
     return (await r.json()).content?.map((p) => p.text || '').join('') ?? '';
-  }
-  throw new Error('no LLM key configured');
+  }],
+];
+const activeProviders = () => PROVIDERS.filter(([k]) => process.env[k]);
+
+// attempt n uses provider n (wrapping), so a rate-limited provider is skipped on the retry.
+async function callLLM(text, ms, attempt) {
+  const list = activeProviders();
+  if (!list.length) throw new Error('no LLM key configured');
+  const [, call] = list[attempt % list.length];
+  return call(text, AbortSignal.timeout(Math.max(500, ms)));
 }
 
 async function compileFresh(text, deadline) {
   let fallback = null;
   for (let attempt = 0; attempt < 3 && Date.now() < deadline - 300; attempt++) {
     try {
-      const c = normalise(await callLLM(text, deadline - Date.now()), text);
+      const c = normalise(await callLLM(text, deadline - Date.now(), attempt), text);
       const { literalsOk: lit, ...rule } = c;
       if (lit) return rule;
       fallback = rule; // values look off: retry once, else use it
@@ -157,4 +175,4 @@ async function compileRuleset(rs) {
 
 // Test hook: register a hand-compiled rule for a text.
 const seed = (text, c) => cache.set(text, Promise.resolve(c));
-module.exports = { compileRuleset, outcomeFromText, normalise, literalsOk, seed };
+module.exports = { activeProviders, compileRuleset, outcomeFromText, normalise, literalsOk, seed };
