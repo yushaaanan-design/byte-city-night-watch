@@ -7,7 +7,7 @@ const { isKnownFact, isReportedFact } = require('./features');
 const PROMPT = fs.readFileSync(path.join(__dirname, 'prompt.txt'), 'utf8');
 const SEED_FILE = path.join(__dirname, '..', 'rule-cache.json');          // committed: compiled Night 0 texts
 const LOCAL_FILE = path.join(__dirname, '..', 'rule-cache.local.json');   // runtime additions (not committed)
-const BUDGET_MS = Number(process.env.COMPILE_BUDGET_MS || 5500);
+const BUDGET_MS = Number(process.env.COMPILE_BUDGET_MS || 6500);
 const MAX_TEXT = 4000, MAX_RULES = 100, MAX_LOCAL = 5000; // stop strangers burning the LLM quota or disk
 const OPS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'contains_any', 'is_missing']);
 const DECISIONS = new Set(['APPROVE', 'HOLD', 'DECLINE']);
@@ -84,15 +84,14 @@ function normalise(raw, text) {
 
 // Providers tried in order; any configured one can answer. Keys come only from the environment.
 const PROVIDERS = [
-  ['GEMINI_API_KEY', async (text, signal) => {
-    const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  ['GEMINI_API_KEY', async (text, signal, model) => {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST', signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: PROMPT }] },
         contents: [{ role: 'user', parts: [{ text }] }],
-        generationConfig: { temperature: 0, maxOutputTokens: 2000, responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 0 } },
+        generationConfig: { temperature: 0, maxOutputTokens: 2000, responseMimeType: 'application/json' },
       }),
     });
     if (!r.ok) throw new Error('gemini ' + r.status);
@@ -118,19 +117,23 @@ const PROVIDERS = [
     return (await r.json()).content?.map((p) => p.text || '').join('') ?? '';
   }],
 ];
+// Measured 10 Dec 2026 on the free tier: the lite models answer in ~1.2 s; full Flash was overloaded (503) or took 110 s;
+// gemini-2.5-flash is closed to new keys (404). One entry per model, so a busy model is skipped on the next attempt.
+const GEMINI_MODELS = (process.env.GEMINI_MODELS || 'gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3.1-flash-lite').split(',');
 const activeProviders = () => PROVIDERS.filter(([k]) => process.env[k]);
+const callers = () => activeProviders().flatMap(([k, call]) => (k === 'GEMINI_API_KEY' ? GEMINI_MODELS.map((m) => [k + ':' + m, call, m]) : [[k, call]]));
+const CALL_MS = 4500; // per call: a slow model must not eat the whole budget
 
-// attempt n uses provider n (wrapping), so a rate-limited provider is skipped on the retry.
 async function callLLM(text, ms, attempt) {
-  const list = activeProviders();
+  const list = callers();
   if (!list.length) throw new Error('no LLM key configured');
-  const [, call] = list[attempt % list.length];
-  return call(text, AbortSignal.timeout(Math.max(500, ms)));
+  const [, call, model] = list[attempt % list.length];
+  return call(text, AbortSignal.timeout(Math.max(500, Math.min(CALL_MS, ms))), model);
 }
 
 async function compileFresh(text, deadline) {
   let fallback = null;
-  for (let attempt = 0; attempt < 3 && Date.now() < deadline - 300; attempt++) {
+  for (let attempt = 0; attempt < 5 && Date.now() < deadline - 300; attempt++) {
     try {
       const c = normalise(await callLLM(text, deadline - Date.now(), attempt), text);
       const { literalsOk: lit, ...rule } = c;
