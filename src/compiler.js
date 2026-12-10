@@ -101,7 +101,8 @@ const PROVIDERS = [
     const r = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST', signal,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}` },
-      body: JSON.stringify({ model: process.env.OPENROUTER_MODEL || 'moonshotai/kimi-k2:free', temperature: 0, max_tokens: 2000,
+      // One request, a list of free models: OpenRouter falls back down the list by itself (checked live 10 Dec 2026).
+      body: JSON.stringify({ models: (process.env.OPENROUTER_MODELS || 'google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free,nvidia/nemotron-3.5-super-vl:free').split(','), temperature: 0, max_tokens: 2000,
         messages: [{ role: 'system', content: PROMPT }, { role: 'user', content: text }] }),
     });
     if (!r.ok) throw new Error('openrouter ' + r.status);
