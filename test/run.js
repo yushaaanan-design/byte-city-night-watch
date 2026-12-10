@@ -71,7 +71,7 @@ const ALWAYS = { all: [] };
   const t0 = Date.now();
   const r4 = await handleDecide(ev(G, 3, 'SIM_SWAP', { customer: CUST })); // seq 2 never arrives
   const waited = Date.now() - t0;
-  assert.equal(r4.body.decision, 'ACK'); assert.ok(waited >= 1400 && waited < 2500, 'waited ' + waited);
+  assert.equal(r4.body.decision, 'ACK'); assert.ok(waited >= 2400 && waited < 3500, 'waited ' + waited);
   assert.deepEqual(await handleDecide(ev(G, 2, 'SIM_SWAP', { customer: CUST })), { status: 409, body: { error: 'STALE_SEQ' } });
   ok(`gap given up after ${waited} ms; late copy -> 409 STALE_SEQ`);
   const tBig = Date.now();
