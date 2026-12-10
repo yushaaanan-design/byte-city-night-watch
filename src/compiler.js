@@ -8,6 +8,7 @@ const PROMPT = fs.readFileSync(path.join(__dirname, 'prompt.txt'), 'utf8');
 const SEED_FILE = path.join(__dirname, '..', 'rule-cache.json');          // committed: compiled Night 0 texts
 const LOCAL_FILE = path.join(__dirname, '..', 'rule-cache.local.json');   // runtime additions (not committed)
 const BUDGET_MS = Number(process.env.COMPILE_BUDGET_MS || 5500);
+const MAX_TEXT = 4000, MAX_RULES = 100, MAX_LOCAL = 5000; // stop strangers burning the LLM quota or disk
 const OPS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'contains_any', 'is_missing']);
 const DECISIONS = new Set(['APPROVE', 'HOLD', 'DECLINE']);
 const REASONS = new Set(['ACCOUNT_TAKEOVER', 'MULE_ACTIVITY', 'SOCIAL_ENGINEERING_SCAM', 'CARD_TESTING', 'DORMANT_REACTIVATION', 'NONE']);
@@ -20,6 +21,7 @@ for (const f of [SEED_FILE, LOCAL_FILE]) {
 for (const [text, c] of Object.entries(disk)) cache.set(text, Promise.resolve(c));
 
 function saveLocal(text, c) {
+  if (Object.keys(disk).length >= MAX_LOCAL) return;
   disk[text] = c;
   fs.writeFile(LOCAL_FILE, JSON.stringify(disk), () => {}); // best effort; memory cache is the source of truth
 }
@@ -137,6 +139,7 @@ function compileText(text, deadline) {
 async function compileRuleset(rs) {
   const deadline = Date.now() + BUDGET_MS;
   const enabled = rs.rules.filter((r) => r && r.enabled !== false);
+  if (enabled.length > MAX_RULES || enabled.some((r) => String(r.text).length > MAX_TEXT)) return null;
   try {
     const compiled = await Promise.all(enabled.map(async (r) => {
       const c = await compileText(String(r.text), deadline);

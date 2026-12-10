@@ -5,7 +5,8 @@ const path = require('node:path');
 const { handleDecide } = require('./sequencer');
 
 const MAX_BODY = 256 * 1024;
-const PAGE = path.join(__dirname, '..', 'public', 'index.html');
+const PUBLIC = path.join(__dirname, '..', 'public');
+const STATIC = { '/': ['index.html', 'text/html; charset=utf-8'], '/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/style.css': ['style.css', 'text/css; charset=utf-8'] }; // fixed map: no path traversal
 const SECURITY_HEADERS = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' };
 
 function send(res, status, obj) {
@@ -16,12 +17,12 @@ function send(res, status, obj) {
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   if (req.method === 'GET' && url === '/health') return send(res, 200, { status: 'ok' });
-  if (req.method === 'GET' && url === '/') {
-    return fs.readFile(PAGE, (e, html) => {
+  if (req.method === 'GET' && Object.hasOwn(STATIC, url)) {
+    const [file, type] = STATIC[url];
+    return fs.readFile(path.join(PUBLIC, file), (e, data) => {
       if (e) return send(res, 404, { error: 'NOT_FOUND' });
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...SECURITY_HEADERS,
-        'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'" });
-      res.end(html);
+      res.writeHead(200, { 'Content-Type': type, ...SECURITY_HEADERS, 'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'" });
+      res.end(data);
     });
   }
   if (req.method !== 'POST' || url !== '/decide') return send(res, 404, { error: 'NOT_FOUND' });

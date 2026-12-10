@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Night Watch · Fraud Operations Console</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="logo" aria-hidden="true">◆</span> Night Watch <span class="sub">Fraud Operations Console</span></div>
+  <div class="status"><span id="dot" class="dot"></span><span id="health">Checking service…</span></div>
+</header>
+<main>
+  <section class="card">
+    <h2>Send an event</h2>
+    <p class="muted">Posts one bank event to <code>/decide</code> and shows the engine's decision. For demos and testing; each night is isolated by its session id.</p>
+    <div class="row">
+      <label>Template
+        <select id="tpl">
+          <option value="start">SESSION_START (opens night, 80,000 Tk)</option>
+          <option value="login">LOGIN (failed)</option>
+          <option value="sim">SIM_SWAP</option>
+          <option value="transfer" selected>TRANSFER 15,000 Tk to new payee</option>
+          <option value="salary">SALARY_CREDIT 20,000 Tk</option>
+          <option value="verdict">ANALYST_VERDICT (FRAUD)</option>
+        </select>
+      </label>
+      <label>Session <input id="sid" value="DEMO-1" maxlength="64"></label>
+      <label>Seq <input id="seq" type="number" min="1" value="1"></label>
+    </div>
+    <textarea id="body" spellcheck="false" aria-label="Event JSON"></textarea>
+    <div class="row"><button id="send">Send event</button><button id="fill" class="ghost">Reload template</button></div>
+  </section>
+  <section class="card">
+    <h2>Decision</h2>
+    <div id="verdict" class="verdict none">No event sent yet</div>
+    <dl class="kv">
+      <dt>HTTP status</dt><dd id="st">–</dd>
+      <dt>Reason codes</dt><dd id="rc">–</dd>
+      <dt>Matched rules</dt><dd id="mr">–</dd>
+      <dt>Available balance after</dt><dd id="bal">–</dd>
+      <dt>Actions</dt><dd id="act">–</dd>
+      <dt>Response time</dt><dd id="ms">–</dd>
+    </dl>
+    <h3>Facts used</h3>
+    <table class="facts"><tbody id="facts"><tr><td class="muted">–</td></tr></tbody></table>
+  </section>
+  <section class="card wide">
+    <h2>Activity</h2>
+    <table class="log"><thead><tr><th>Time</th><th>Session</th><th>Seq</th><th>Type</th><th>Amount</th><th>Decision</th><th>Balance</th></tr></thead><tbody id="log"></tbody></table>
+  </section>
+</main>
+<footer>Night Watch · Byte City AI Hackathon 2026 · decisions follow the bank's own rules, nothing added</footer>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -74,6 +74,9 @@ const ALWAYS = { all: [] };
   assert.equal(r4.body.decision, 'ACK'); assert.ok(waited >= 1400 && waited < 2500, 'waited ' + waited);
   assert.deepEqual(await handleDecide(ev(G, 2, 'SIM_SWAP', { customer: CUST })), { status: 409, body: { error: 'STALE_SEQ' } });
   ok(`gap given up after ${waited} ms; late copy -> 409 STALE_SEQ`);
+  const tBig = Date.now();
+  assert.equal((await handleDecide(ev(G, 1e15, 'SIM_SWAP', { customer: CUST }))).body.decision, 'ACK');
+  assert.ok(Date.now() - tBig < 2500); ok('huge seq does not hang the server');
 
   console.log('Money');
   const M = 'S-MONEY';

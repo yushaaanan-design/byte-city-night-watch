@@ -3,7 +3,7 @@ const { validate } = require('./validate');
 const { processEvent } = require('./engine');
 
 const nights = new Map();
-const MAX_NIGHTS = 50000; // shortcut: hard cap against memory exhaustion; a real system would evict ended nights to disk
+const MAX_NIGHTS = 20000; // shortcut: memory cap, oldest night evicted first; a real system would persist ended nights
 const err = (status, error) => ({ status, body: { error } });
 
 function stable(v) {
@@ -28,8 +28,8 @@ async function handleDecide(ev) {
   let night = nights.get(ev.session_id);
   if (!night) {
     if (ev.type !== 'SESSION_START') return err(400, 'UNKNOWN_SESSION');
-    if (nights.size >= MAX_NIGHTS) return err(503, 'CAPACITY');
-    night = { next: 1, pending: new Map(), done: new Map(), givenUp: new Set(), busy: false, timer: null, gapMs: 1500, state: null };
+    if (nights.size >= MAX_NIGHTS) nights.delete(nights.keys().next().value); // evict the oldest night, keep live ones
+    night = { next: 1, pending: new Map(), done: new Map(), busy: false, timer: null, gapMs: 1500, state: null };
     nights.set(ev.session_id, night);
   }
   const acct = accountProblem(night, ev);
@@ -38,7 +38,7 @@ async function handleDecide(ev) {
   const c = canon(ev);
   const done = night.done.get(ev.seq);
   if (done) return done.canon === c ? done.res : err(409, 'PAYLOAD_MISMATCH');
-  if (night.givenUp.has(ev.seq) || ev.seq < night.next) return err(409, 'STALE_SEQ');
+  if (ev.seq < night.next) return err(409, 'STALE_SEQ'); // below next with no stored answer = given up
   const waiting = night.pending.get(ev.seq);
   if (waiting) {
     if (waiting.canon !== c) return err(409, 'PAYLOAD_MISMATCH');
@@ -75,9 +75,7 @@ async function pump(night) {
     // A later seq is waiting on a gap: give the missing seq(s) up after gap_timeout_ms.
     night.timer = setTimeout(() => {
       night.timer = null;
-      const first = Math.min(...night.pending.keys());
-      for (let s = night.next; s < first; s++) night.givenUp.add(s);
-      night.next = first;
+      night.next = Math.min(...night.pending.keys()); // no loop over the gap: seq can be huge
       pump(night);
     }, night.gapMs);
   }
