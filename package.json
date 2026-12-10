@@ -1,0 +1,12 @@
+{
+  "name": "byte-city-night-watch",
+  "version": "1.0.0",
+  "description": "Night Watch: real-time fraud rule engine (Byte City AI Hackathon, Mission 01)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node test/run.js"
+  },
+  "engines": { "node": ">=20" },
+  "license": "MIT"
+}

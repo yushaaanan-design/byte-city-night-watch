@@ -1,0 +1,157 @@
+// English rule text -> compiled rule (RL §1.7). Order: exact-text cache -> LLM (validated) -> 422.
+// Only the rule TEXT is ever sent to the LLM: never event data or customer memos.
+const fs = require('node:fs');
+const path = require('node:path');
+const { isKnownFact, isReportedFact } = require('./features');
+
+const PROMPT = fs.readFileSync(path.join(__dirname, 'prompt.txt'), 'utf8');
+const SEED_FILE = path.join(__dirname, '..', 'rule-cache.json');          // committed: compiled Night 0 texts
+const LOCAL_FILE = path.join(__dirname, '..', 'rule-cache.local.json');   // runtime additions (not committed)
+const BUDGET_MS = Number(process.env.COMPILE_BUDGET_MS || 5500);
+const OPS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'not_in', 'contains_any', 'is_missing']);
+const DECISIONS = new Set(['APPROVE', 'HOLD', 'DECLINE']);
+const REASONS = new Set(['ACCOUNT_TAKEOVER', 'MULE_ACTIVITY', 'SOCIAL_ENGINEERING_SCAM', 'CARD_TESTING', 'DORMANT_REACTIVATION', 'NONE']);
+
+const cache = new Map(); // text -> Promise<compiled|null>
+const disk = {};
+for (const f of [SEED_FILE, LOCAL_FILE]) {
+  try { Object.assign(disk, JSON.parse(fs.readFileSync(f, 'utf8'))); } catch { /* file absent */ }
+}
+for (const [text, c] of Object.entries(disk)) cache.set(text, Promise.resolve(c));
+
+function saveLocal(text, c) {
+  disk[text] = c;
+  fs.writeFile(LOCAL_FILE, JSON.stringify(disk), () => {}); // best effort; memory cache is the source of truth
+}
+
+// Outcome words read straight from the text (quoted spans removed so a memo word cannot fool it).
+function outcomeFromText(text) {
+  const t = text.replace(/"[^"]*"|“[^”]*”/g, '').toLowerCase().replace(/’/g, "'");
+  const decision = /\bdecline it\b/.test(t) ? 'DECLINE' : /\bhold it\b/.test(t) ? 'HOLD' : /\bapprove it\b/.test(t) ? 'APPROVE' : null;
+  const reasons = [['account takeover', 'ACCOUNT_TAKEOVER'], ['mule activity', 'MULE_ACTIVITY'], ['social engineering scam', 'SOCIAL_ENGINEERING_SCAM'],
+    ['card testing', 'CARD_TESTING'], ['dormant reactivation', 'DORMANT_REACTIVATION'], ['no fraud reason', 'NONE']];
+  const reason = (reasons.find(([w]) => t.includes(w)) || [])[1] ?? null;
+  const freeze = t.includes('freeze the account');
+  const stop = /(don't|do not) check any further rules/.test(t) ? true : t.includes('keep checking the rest') ? false : null;
+  return { decision, reason, freeze, stop };
+}
+
+// Deterministic check of the LLM's tree. Unknown facts become "unknown:..." (always missing), never rejected.
+function cleanCond(c, depth = 0) {
+  if (depth > 12 || c === null || typeof c !== 'object' || Array.isArray(c)) throw new Error('bad condition');
+  if (Array.isArray(c.all)) return { all: c.all.map((x) => cleanCond(x, depth + 1)) };
+  if (Array.isArray(c.any)) return { any: c.any.map((x) => cleanCond(x, depth + 1)) };
+  if (c.not !== undefined) return { not: cleanCond(c.not, depth + 1) };
+  if (typeof c.fact !== 'string' || !OPS.has(c.op)) throw new Error('bad leaf');
+  const listOp = ['in', 'not_in', 'contains_any'].includes(c.op);
+  if (listOp !== Array.isArray(c.value) && c.op !== 'is_missing') throw new Error('bad value');
+  const fact = isKnownFact(c.fact) || c.fact.startsWith('unknown:') ? c.fact : 'unknown:' + c.fact;
+  return { fact, op: c.op, value: c.op === 'is_missing' ? null : c.value };
+}
+
+function leaves(c, out = []) {
+  if (c.all || c.any) (c.all || c.any).forEach((x) => leaves(x, out));
+  else if (c.not) leaves(c.not, out);
+  else out.push(c);
+  return out;
+}
+
+// Every number written in digits and every quoted string must survive into the tree.
+function literalsOk(text, when) {
+  const ls = leaves(when);
+  const vals = ls.flatMap((l) => (Array.isArray(l.value) ? l.value : [l.value]));
+  const quoted = [...text.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+  if (!quoted.every((q) => vals.includes(q))) return false;
+  const bare = text.replace(/"[^"]*"/g, ' ');
+  const nums = [...bare.matchAll(/(?<![\w.-])-?\d+(?![\w.])/g)].map((m) => m[0]);
+  return nums.every((n) => vals.some((v) => v === Number(n) || (typeof v === 'string' && v.includes(n)))
+    || ls.some((l) => l.fact.includes(n)));
+}
+
+function normalise(raw, text) {
+  const j = JSON.parse(String(raw).replace(/^```(?:json)?\s*|\s*```$/g, ''));
+  const then = j.then || j;
+  const when = cleanCond(j.when);
+  const o = outcomeFromText(text);
+  const decision = o.decision ?? then.decision;
+  const reason = o.reason ?? then.reason;
+  const stop = o.stop ?? j.stop;
+  if (!DECISIONS.has(decision) || !REASONS.has(reason) || typeof stop !== 'boolean') throw new Error('bad outcome');
+  return { when, decision, reason, freeze: decision === 'DECLINE' && (o.freeze || then.freeze === true), stop, literalsOk: literalsOk(text, when) };
+}
+
+async function callLLM(text, ms) {
+  const signal = AbortSignal.timeout(Math.max(500, ms));
+  if (process.env.GEMINI_API_KEY) {
+    const model = process.env.LLM_MODEL || 'gemini-2.5-flash';
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST', signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: PROMPT }] },
+        contents: [{ role: 'user', parts: [{ text }] }],
+        generationConfig: { temperature: 0, maxOutputTokens: 2000, responseMimeType: 'application/json', thinkingConfig: { thinkingBudget: 0 } },
+      }),
+    });
+    if (!r.ok) throw new Error('gemini ' + r.status);
+    return (await r.json()).candidates?.[0]?.content?.parts?.map((p) => p.text).join('') ?? '';
+  }
+  if (process.env.ANTHROPIC_API_KEY) {
+    const r = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST', signal,
+      headers: { 'Content-Type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: process.env.LLM_MODEL || 'claude-haiku-4-5', max_tokens: 2000, temperature: 0, system: PROMPT, messages: [{ role: 'user', content: text }] }),
+    });
+    if (!r.ok) throw new Error('anthropic ' + r.status);
+    return (await r.json()).content?.map((p) => p.text || '').join('') ?? '';
+  }
+  throw new Error('no LLM key configured');
+}
+
+async function compileFresh(text, deadline) {
+  let fallback = null;
+  for (let attempt = 0; attempt < 3 && Date.now() < deadline - 300; attempt++) {
+    try {
+      const c = normalise(await callLLM(text, deadline - Date.now()), text);
+      const { literalsOk: lit, ...rule } = c;
+      if (lit) return rule;
+      fallback = rule; // values look off: retry once, else use it
+    } catch (e) {
+      console.warn('compile attempt failed:', e.message);
+    }
+  }
+  return fallback;
+}
+
+function compileText(text, deadline) {
+  if (cache.has(text)) return cache.get(text);
+  const p = compileFresh(text, deadline).then((c) => {
+    if (c) saveLocal(text, c); else cache.delete(text);
+    return c;
+  });
+  cache.set(text, p); // concurrent nights share one in-flight call
+  return p;
+}
+
+// Returns { default, rules (enabled, sorted), factKeys } or null (-> 422).
+async function compileRuleset(rs) {
+  const deadline = Date.now() + BUDGET_MS;
+  const enabled = rs.rules.filter((r) => r && r.enabled !== false);
+  try {
+    const compiled = await Promise.all(enabled.map(async (r) => {
+      const c = await compileText(String(r.text), deadline);
+      return c && { id: r.id, priority: r.priority, ...c };
+    }));
+    if (compiled.some((c) => !c)) return null;
+    compiled.sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const factKeys = [...new Set(compiled.flatMap((r) => leaves(r.when).map((l) => l.fact)).filter(isReportedFact))];
+    return { default: rs.default, rules: compiled, factKeys };
+  } catch (e) {
+    console.warn('ruleset compile failed:', e.message);
+    return null;
+  }
+}
+
+// Test hook: register a hand-compiled rule for a text.
+const seed = (text, c) => cache.set(text, Promise.resolve(c));
+module.exports = { compileRuleset, outcomeFromText, normalise, literalsOk, seed };
