@@ -26,17 +26,8 @@ function saveLocal(text, c) {
   fs.writeFile(LOCAL_FILE, JSON.stringify(disk), () => {}); // best effort; memory cache is the source of truth
 }
 
-// Outcome words read straight from the text (quoted spans removed so a memo word cannot fool it).
-function outcomeFromText(text) {
-  const t = text.replace(/"[^"]*"|“[^”]*”/g, '').toLowerCase().replace(/’/g, "'");
-  const decision = /\bdecline it\b/.test(t) ? 'DECLINE' : /\bhold it\b/.test(t) ? 'HOLD' : /\bapprove it\b/.test(t) ? 'APPROVE' : null;
-  const reasons = [['account takeover', 'ACCOUNT_TAKEOVER'], ['mule activity', 'MULE_ACTIVITY'], ['social engineering scam', 'SOCIAL_ENGINEERING_SCAM'],
-    ['card testing', 'CARD_TESTING'], ['dormant reactivation', 'DORMANT_REACTIVATION'], ['no fraud reason', 'NONE']];
-  const reason = (reasons.find(([w]) => t.includes(w)) || [])[1] ?? null;
-  const freeze = t.includes('freeze the account');
-  const stop = /(don't|do not) check any further rules/.test(t) ? true : t.includes('keep checking the rest') ? false : null;
-  return { decision, reason, freeze, stop };
-}
+const { outcomeFromText } = require('./compiler-outcome');
+const { parseRule } = require('./parser');
 
 // Deterministic check of the LLM's tree. Unknown facts become "unknown:..." (always missing), never rejected.
 function cleanCond(c, depth = 0) {
@@ -133,7 +124,12 @@ async function callLLM(text, ms, attempt) {
 }
 
 async function compileFresh(text, deadline) {
-  let fallback = null;
+  // 1. our own no-AI parser: instant, free; used when every number and quoted word survived.
+  let parsed = null;
+  try { parsed = parseRule(text); } catch (e) { console.warn('parser error:', e.message); }
+  if (parsed && literalsOk(text, parsed.when)) return parsed;
+  // 2. AI chain; if every provider fails, a parser result that failed the literal check is still better than a 422.
+  let fallback = parsed;
   for (let attempt = 0; attempt < 5 && Date.now() < deadline - 300; attempt++) {
     try {
       const c = normalise(await callLLM(text, deadline - Date.now(), attempt), text);
